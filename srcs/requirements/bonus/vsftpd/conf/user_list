@@ -1,0 +1,14 @@
+# List of fsers whom to deny access rightaway (In vsftpd.conf: userlist_deny=YES)
+
+root
+daemon
+bin
+sys
+sync
+games
+man
+lp
+mail
+news
+uucp
+nobody

@@ -1,0 +1,264 @@
+services:
+    mariadb:
+        container_name: mariadb
+        build:
+            context: ./requirements/mariadb
+            dockerfile: dockerfile
+        init: true
+        networks:
+            - inception
+        volumes:
+            - wordpress_db:/var/lib/mysql
+        environment:
+            - PASSWORD_FILE=/run/secrets/password
+        env_file: .env
+        healthcheck:
+            test: /healthcheck.sh
+            interval: 2s
+            retries: 10
+            start_period: 4s
+            timeout: 20s
+        secrets:
+            - password
+        restart: always
+
+    wordpress:
+        container_name: wordpress
+        depends_on:
+            mariadb:
+                condition: service_healthy
+            redis:
+                condition: service_started
+        build:
+            context: requirements/wordpress
+            dockerfile: Dockerfile
+            args:
+                - PHP_VERSION=${PHP_VERSION} #?
+                - WEB_BASE_DIR=${WEB_BASE_DIR} #?
+        init: true
+        networks:
+            - inception
+        volumes:
+            - wordpress_files:${WP_ROOT}
+        environment:
+            - PASSWORD_FILE=/run/secrets/password
+            - FQDN=${FQDN} #?
+            - WEB_BASE_DIR=${WEB_BASE_DIR} #?
+        env_file: .env
+        healthcheck:
+            test: >
+                SCRIPT_FILENAME=/healthcheck.php
+                REQUEST_METHOD=GET
+                cgi-fcgi -bind -connect wordpress:9000 | grep 'OK' || exit 1
+            interval: 4s
+            retries: 20
+            start_period: 6s
+            timeout: 30s
+        secrets:
+            - password
+        restart: always
+
+    nginx:
+        container_name: nginx
+        depends_on:
+            wordpress:
+                condition: service_healthy
+            adminer:
+                condition: service_started
+            static_website:
+                condition: service_started
+        build:
+            context: requirements/nginx
+            dockerfile: Dockerfile
+            args:
+                - FQDN=${FQDN} #?
+                - STATIC_WEBSITE_FQDN=${STATIC_WEBSITE_FQDN} #?
+                - WP_ROOT=${WP_ROOT} #?
+                - ADMINER_ROOT=${ADMINER_ROOT} #?
+        init: true
+        ports:
+            - "443:443"
+        networks:
+            - inception
+        volumes:
+            - wordpress_files:${WP_ROOT}
+            - adminer:${ADMINER_ROOT}
+            - static_website_files:${STATIC_WEBSITE_ROOT}
+        env_file: .env
+        healthcheck:
+            test: service nginx status || exit 1
+            interval: 10s
+            timeout: 5s
+            retries: 3
+        restart: always
+
+    # Bonus
+    redis:
+        container_name: redis
+        build:
+            context: requirements/bonus/redis
+            dockerfile: Dockerfile
+        init: true
+        networks:
+            - inception
+        volumes:
+            - redis_dump:/var/lib/redis/
+        environment:
+            - PASSWORD_FILE=/run/secrets/password
+        healthcheck:
+            test: /healthcheck.sh
+            interval: 2s
+            retries: 10
+            start_period: 4s
+            timeout: 20s
+        secrets:
+            - password
+        restart: always
+
+    vsftpd:
+        container_name: vsftpd
+        depends_on:
+            wordpress:
+                condition: service_healthy
+        build:
+            context: requirements/bonus/vsftpd
+            dockerfile: Dockerfile
+            args:
+                - WP_ROOT=${WP_ROOT}
+                - PASV_MIN_PORT=${PASV_MIN_PORT}
+                - PASV_MAX_PORT=${PASV_MAX_PORT}
+        init: true
+        ports:
+            - '21:21'
+            - '${PASV_MIN_PORT}-${PASV_MAX_PORT}:${PASV_MIN_PORT}-${PASV_MAX_PORT}'
+        networks:
+            - inception
+        volumes:
+            - wordpress_files:${WP_ROOT}
+        env_file: .env
+        environment:
+            - PASSWORD_FILE=/run/secrets/password
+        healthcheck:
+            test: /healthcheck.sh
+            interval: 10s
+            timeout: 5s
+            retries: 3
+        secrets:
+            - password
+        restart: always
+
+    adminer:
+        container_name: adminer
+        depends_on:
+            mariadb:
+                condition: service_healthy
+        build:
+            context: requirements/bonus/adminer
+            dockerfile: Dockerfile
+            args:
+                - ADMINER_ROOT=${ADMINER_ROOT}
+                - ADMINER_VERSION=${ADMINER_VERSION}
+                - PHP_VERSION=${PHP_VERSION}
+        init: true
+        networks:
+            - inception
+        volumes:
+            - adminer:${ADMINER_ROOT}
+        env_file: .env
+        environment:
+            - WORDPRESS_DB_HOST=mariadb:3306
+            - MYSQL_PASSWORD_FILE=/run/secrets/password
+        healthcheck:
+            test: >
+                SCRIPT_FILENAME=/healthcheck.php
+                REQUEST_METHOD=GET
+                cgi-fcgi -bind -connect adminer:9000 | grep 'OK' || exit 1
+            interval: 4s
+            retries: 20
+            start_period: 6s
+            timeout: 30s
+        secrets:
+            - password
+        restart: always
+
+    static_website:
+        container_name: static_website
+        build:
+            context: requirements/bonus/static_website
+            dockerfile: Dockerfile
+            args:
+                - STATIC_WEBSITE_FQDN=${STATIC_WEBSITE_FQDN}
+                - STATIC_WEBSITE_ROOT=${STATIC_WEBSITE_ROOT}
+        init: true
+        networks:
+            - inception
+        volumes:
+            - static_website_files:${STATIC_WEBSITE_ROOT}
+        env_file: .env
+        healthcheck:
+            test: service nginx status || exit 1
+            interval: 10s
+            timeout: 5s
+            retries: 3
+        restart: always
+
+    sftp:
+        container_name: sftp
+        depends_on:
+            static_website:
+                condition: service_healthy
+        build:
+            context: requirements/bonus/sftp
+            dockerfile: Dockerfile
+        init: true
+        networks:
+            - inception
+        ports:
+            - "22:22"
+        volumes:
+            - static_website_files:${STATIC_WEBSITE_ROOT}
+        env_file: .env
+        environment:
+            - PASSWORD_FILE=/run/secrets/password
+        secrets:
+            - password
+        restart: always
+
+networks:
+    inception:
+
+volumes:
+    wordpress_db:
+        driver: local
+        driver_opts:
+            type: 'none'
+            o: 'bind'
+            device: ${DATA_DIR}/wordpress_db
+    wordpress_files:
+        driver: local
+        driver_opts:
+            type: 'none'
+            o: 'bind'
+            device: ${DATA_DIR}/wordpress_files
+    redis_dump:
+        driver: local
+        driver_opts:
+            type: 'none'
+            o: 'bind'
+            device: ${DATA_DIR}/redis_dump
+    adminer:
+        driver: local
+        driver_opts:
+            type: 'none'
+            o: 'bind'
+            device: ${DATA_DIR}/adminer
+    static_website_files:
+        driver: local
+        driver_opts:
+            type: 'none'
+            o: 'bind'
+            device: ${DATA_DIR}/static_website
+
+secrets:
+    password:
+        file: ../secrets/.txt
